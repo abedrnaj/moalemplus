@@ -30,17 +30,13 @@ const SectionHeader: React.FC<{ title: string; icon: string }> = ({ title, icon 
 
 const LessonPlanDisplay: React.FC<{ data: any }> = ({ data }) => {
   const { theme } = useTheme();
-  const { savePlan, savedPlans, isLoggedIn, login } = useAuth();
+  const { savePlan, savedPlans } = useAuth();
   const colors = THEME_COLORS[theme];
   const [isSaved, setIsSaved] = useState(false);
 
   if (!data) return null;
 
   const handleSave = async () => {
-    if (!isLoggedIn) {
-      const ok = await login();
-      if (!ok) return;
-    }
     const saved = await savePlan(data);
     if (saved) setIsSaved(true);
   };

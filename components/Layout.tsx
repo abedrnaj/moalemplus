@@ -1,13 +1,11 @@
 
 import React, { useState } from 'react';
 import { useTheme } from './ThemeContext';
-import { useAuth } from './AuthContext';
 import { THEME_COLORS, Logo } from '../constants';
 import { Link, useLocation } from 'react-router-dom';
 
 const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { theme, toggleTheme } = useTheme();
-  const { isLoggedIn, logout, user } = useAuth();
   const location = useLocation();
   const colors = THEME_COLORS[theme];
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -44,16 +42,6 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
           </nav>
 
           <div className="flex items-center gap-3">
-            {isLoggedIn && (
-              <button
-                onClick={logout}
-                className={`hidden md:inline-flex items-center gap-2 px-4 py-2 rounded-xl border ${colors.border} font-bold text-sm hover:opacity-80 transition-opacity`}
-                title={user?.displayName || 'تسجيل الخروج'}
-              >
-                تسجيل الخروج
-              </button>
-            )}
-
             <button
               onClick={toggleTheme}
               className={`p-2 rounded-xl border ${colors.border} hover:scale-110 transition-transform`}
@@ -88,17 +76,6 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                   {item.name}
                 </Link>
               ))}
-              {isLoggedIn && (
-                <button
-                  onClick={() => {
-                    setIsMenuOpen(false);
-                    logout();
-                  }}
-                  className={`text-right text-xl font-black pt-4 border-t ${colors.border} text-red-500`}
-                >
-                  تسجيل الخروج
-                </button>
-              )}
             </nav>
           </div>
         )}

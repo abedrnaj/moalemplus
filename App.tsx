@@ -7,8 +7,7 @@ import Layout from './components/Layout';
 import LessonPlannerForm from './components/LessonPlannerForm';
 import LessonPlanDisplay from './components/LessonPlanDisplay';
 import { THEME_COLORS } from './constants';
-import { db, handleFirestoreError, OperationType } from './firebase';
-import { collection, addDoc, query, orderBy, limit, onSnapshot } from 'firebase/firestore';
+import { fetchPosts, createPost, likePost, CommunityPost } from './services/cloudflareDb';
 
 const HeroSlider: React.FC = () => {
   const images = [
@@ -68,44 +67,53 @@ const FeatureCard: React.FC<{ icon: string; title: string; description: string; 
 
 const Community: React.FC = () => {
   const { theme } = useTheme();
-  const { user, isLoggedIn, login, isLoggingIn, authError } = useAuth();
+  const { user } = useAuth();
   const colors = THEME_COLORS[theme];
-  const [posts, setPosts] = useState<any[]>([]);
+  const [posts, setPosts] = useState<CommunityPost[]>([]);
   const [newPost, setNewPost] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(50));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      setPosts(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-    }, (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, 'posts');
-      } catch {
-        // Logged with full context
-      }
+    let active = true;
+    fetchPosts().then((loaded) => {
+      if (active) setPosts(loaded);
     });
-    return () => unsubscribe();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handlePost = async () => {
     if (!newPost.trim() || !user) return;
     setIsSubmitting(true);
+    setErrorMsg(null);
     try {
-      await addDoc(collection(db, 'posts'), {
+      const created = await createPost({
         authorId: user.uid,
         authorName: user.displayName,
         authorRole: user.role === 'admin' ? 'مدير المنصة' : 'معلم مبدع',
         authorAvatar: user.photoURL,
-        content: newPost,
-        likes: 0,
-        createdAt: new Date().toISOString()
+        content: newPost
       });
+      setPosts(prev => [created, ...prev]);
       setNewPost('');
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, 'posts');
+      console.error('Error posting:', error);
+      setErrorMsg('تعذّر نشر المشاركة حالياً. تأكد من ربط قاعدة بيانات Cloudflare D1.');
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleLike = async (postId: string) => {
+    try {
+      const updated = await likePost(postId);
+      setPosts(prev =>
+        prev.map(p => (p.id === updated.id ? { ...p, likes: updated.likes } : p))
+      );
+    } catch (error) {
+      console.error('Error liking post:', error);
     }
   };
 
@@ -116,44 +124,31 @@ const Community: React.FC = () => {
         <p className="text-xl md:text-2xl opacity-60">مساحة لمشاركة التجارب الناجحة والدروس الملهمة بين المعلمين</p>
       </div>
 
-      {isLoggedIn ? (
-        <div className={`${colors.card} p-6 md:p-10 rounded-[2rem] md:rounded-[3rem] shadow-xl border ${colors.border} mx-4`}>
-          <textarea 
-            className="w-full p-4 md:p-8 rounded-[1.5rem] md:rounded-[2rem] border-none focus:ring-2 focus:ring-blue-500 text-xl md:text-2xl bg-transparent outline-none resize-none" 
-            placeholder="ما هو إنجازك التربوي لليوم؟ شاركه مع زملائك..."
-            rows={3}
-            value={newPost}
-            onChange={(e) => setNewPost(e.target.value)}
-          ></textarea>
-          <div className="flex flex-col sm:flex-row justify-between items-center mt-6 pt-6 border-t border-dashed border-gray-200 dark:border-gray-700 gap-4">
-            <div className="flex gap-4 md:gap-6">
-              <button className="p-2 md:p-3 opacity-70 hover:opacity-100 flex items-center gap-2 text-lg md:text-xl">🖼️ <span className="hidden md:inline">صورة</span></button>
-              <button className="p-2 md:p-3 opacity-70 hover:opacity-100 flex items-center gap-2 text-lg md:text-xl">📁 <span className="hidden md:inline">خطة درس</span></button>
-            </div>
-            <button 
-              onClick={handlePost}
-              disabled={isSubmitting || !newPost.trim()}
-              className={`w-full sm:w-auto px-8 md:px-12 py-3 md:py-4 rounded-full text-white font-black text-lg md:text-xl transition-all hover:scale-105 shadow-lg ${theme === 'day' ? 'bg-blue-600' : 'bg-orange-600'} disabled:opacity-50`}
-            >
-              {isSubmitting ? 'جاري النشر...' : 'نشر المشاركة'}
-            </button>
+      <div className={`${colors.card} p-6 md:p-10 rounded-[2rem] md:rounded-[3rem] shadow-xl border ${colors.border} mx-4`}>
+        <textarea 
+          className="w-full p-4 md:p-8 rounded-[1.5rem] md:rounded-[2rem] border-none focus:ring-2 focus:ring-blue-500 text-xl md:text-2xl bg-transparent outline-none resize-none" 
+          placeholder="ما هو إنجازك التربوي لليوم؟ شاركه مع زملائك..."
+          rows={3}
+          value={newPost}
+          onChange={(e) => setNewPost(e.target.value)}
+        ></textarea>
+        {errorMsg && (
+          <p className="text-red-500 text-sm font-bold px-4 pt-2">{errorMsg}</p>
+        )}
+        <div className="flex flex-col sm:flex-row justify-between items-center mt-6 pt-6 border-t border-dashed border-gray-200 dark:border-gray-700 gap-4">
+          <div className="flex gap-4 md:gap-6">
+            <button className="p-2 md:p-3 opacity-70 hover:opacity-100 flex items-center gap-2 text-lg md:text-xl">🖼️ <span className="hidden md:inline">صورة</span></button>
+            <button className="p-2 md:p-3 opacity-70 hover:opacity-100 flex items-center gap-2 text-lg md:text-xl">📁 <span className="hidden md:inline">خطة درس</span></button>
           </div>
-        </div>
-      ) : (
-        <div className={`${colors.card} p-6 md:p-8 rounded-[2rem] border ${colors.border} mx-4 text-center space-y-4`}>
-          <p className={`text-lg md:text-xl font-bold ${colors.muted}`}>لمشاركة تجاربك في ملتقى المبدعين، سجّل دخولك بحساب غوغل.</p>
-          {authError && (
-            <p className="text-red-500 text-sm font-bold">{authError}</p>
-          )}
-          <button
-            onClick={login}
-            disabled={isLoggingIn}
-            className={`inline-flex px-8 py-3 rounded-full text-white font-black text-lg shadow-lg hover:scale-105 transition-all disabled:opacity-60 ${theme === 'day' ? 'bg-blue-600' : 'bg-orange-600'}`}
+          <button 
+            onClick={handlePost}
+            disabled={isSubmitting || !newPost.trim()}
+            className={`w-full sm:w-auto px-8 md:px-12 py-3 md:py-4 rounded-full text-white font-black text-lg md:text-xl transition-all hover:scale-105 shadow-lg ${theme === 'day' ? 'bg-blue-600' : 'bg-orange-600'} disabled:opacity-50`}
           >
-            {isLoggingIn ? 'جاري تسجيل الدخول...' : 'الدخول بحساب غوغل للمشاركة'}
+            {isSubmitting ? 'جاري النشر...' : 'نشر المشاركة'}
           </button>
         </div>
-      )}
+      </div>
 
       <div className="space-y-6 md:space-y-10 px-4">
         {posts.map((post, idx) => (
@@ -167,7 +162,7 @@ const Community: React.FC = () => {
             </div>
             <p className="text-xl md:text-3xl leading-[1.6] mb-6 md:mb-8 font-medium">{post.content}</p>
             <div className="flex gap-6 md:gap-10 border-t dark:border-gray-800 pt-6 md:pt-8 opacity-70 font-black text-lg md:text-xl">
-              <button className="hover:text-red-500 transition-colors flex items-center gap-2 md:gap-3">❤️ {post.likes || 0} <span className="hidden sm:inline">إعجاب</span></button>
+              <button onClick={() => handleLike(post.id)} className="hover:text-red-500 transition-colors flex items-center gap-2 md:gap-3">❤️ {post.likes || 0} <span className="hidden sm:inline">إعجاب</span></button>
               <button className="hover:text-blue-500 transition-colors flex items-center gap-2 md:gap-3">💬 <span className="hidden sm:inline">تعليق</span></button>
               <button className="hover:text-teal-500 transition-colors flex items-center gap-2 md:gap-3">🔄 <span className="hidden sm:inline">مشاركة</span></button>
             </div>
@@ -266,29 +261,8 @@ const Guide: React.FC = () => {
 
 const Profile: React.FC = () => {
   const { theme } = useTheme();
-  const { savedPlans, user, isLoggedIn, login, isLoggingIn, authError } = useAuth();
+  const { savedPlans, user } = useAuth();
   const colors = THEME_COLORS[theme];
-
-  if (!isLoggedIn) {
-    return (
-      <div className="max-w-2xl mx-auto py-16 px-4 text-center">
-        <div className={`${colors.card} p-10 md:p-14 rounded-[2.5rem] shadow-xl border ${colors.border} space-y-6`}>
-          <h2 className={`text-3xl md:text-4xl font-black ${colors.text}`}>الملف الشخصي</h2>
-          <p className={`text-lg md:text-xl ${colors.muted}`}>اربط حساب غوغل الخاص بك لعرض ملفك الشخصي وخطط الدروس المحفوظة في أرشيفك.</p>
-          {authError && (
-            <p className="text-red-500 text-sm font-bold">{authError}</p>
-          )}
-          <button
-            onClick={login}
-            disabled={isLoggingIn}
-            className={`inline-flex px-10 py-4 rounded-full text-white font-black text-xl shadow-lg hover:scale-105 transition-all disabled:opacity-60 ${theme === 'day' ? 'bg-blue-600' : 'bg-orange-600'}`}
-          >
-            {isLoggingIn ? 'جاري تسجيل الدخول...' : 'ربط حساب غوغل'}
-          </button>
-        </div>
-      </div>
-    );
-  }
   
   return (
     <div className="max-w-6xl mx-auto py-6 md:py-10 animate-fadeIn space-y-8 md:space-y-16 px-4">

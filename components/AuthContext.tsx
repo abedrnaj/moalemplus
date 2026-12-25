@@ -1,16 +1,22 @@
-
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { auth, db, googleProvider, OperationType, handleFirestoreError } from '../firebase';
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
-import { doc, getDoc, setDoc, onSnapshot, collection, query, where, limit, addDoc } from 'firebase/firestore';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import {
+  TeacherProfile,
+  getTeacherId,
+  fetchProfile,
+  upsertProfile,
+  fetchLessonPlans,
+  createLessonPlan
+} from '../services/cloudflareDb';
 
 interface AuthContextType {
   isLoggedIn: boolean;
   login: () => Promise<boolean>;
   logout: () => Promise<void>;
-  user: any | null;
+  user: TeacherProfile | null;
   savedPlans: any[];
   savePlan: (plan: any) => Promise<boolean>;
+  refreshPlans: () => Promise<void>;
+  updateProfile: (updates: Partial<TeacherProfile>) => Promise<void>;
   isAuthReady: boolean;
   authError: string | null;
   clearAuthError: () => void;
@@ -19,169 +25,107 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-function mapAuthErrorToArabic(error: any): string {
-  const code = error?.code || '';
-  switch (code) {
-    case 'auth/popup-blocked':
-      return 'المتصفح حظر نافذة تسجيل الدخول. يرجى السماح بالنوافذ المنبثقة (Popups) والمحاولة مجدداً.';
-    case 'auth/popup-closed-by-user':
-      return 'تم إغلاق نافذة تسجيل الدخول قبل إكمال العملية.';
-    case 'auth/cancelled-popup-request':
-      return 'تم إلغاء طلب تسجيل الدخول السابق.';
-    case 'auth/unauthorized-domain':
-      return 'هذا النطاق (Domain) غير مضاف إلى النطاقات المصرح بها في إعدادات Firebase Authentication.';
-    case 'auth/operation-not-allowed':
-      return 'تسجيل الدخول عبر Google غير مفعّل في مشروع Firebase. يرجى تفعيله من لوحة تحكم Firebase.';
-    case 'auth/network-request-failed':
-      return 'تعذّر الاتصال بالشبكة. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.';
-    default:
-      return error?.message
-        ? `تعذّر تسجيل الدخول: ${error.message}`
-        : 'حدث خطأ غير متوقع أثناء تسجيل الدخول. يرجى المحاولة مرة أخرى.';
-  }
+function buildDefaultProfile(uid: string): TeacherProfile {
+  return {
+    uid,
+    displayName: 'معلم مبدع',
+    specialization: 'تكنولوجيا المعلومات والذكاء الاصطناعي',
+    photoURL: '',
+    role: 'teacher',
+    createdAt: new Date().toISOString()
+  };
 }
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
-  const [user, setUser] = useState<any | null>(null);
+  const [user, setUser] = useState<TeacherProfile | null>(null);
   const [savedPlans, setSavedPlans] = useState<any[]>([]);
   const [isAuthReady, setIsAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [isLoggingIn] = useState(false);
 
   const clearAuthError = () => setAuthError(null);
 
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      try {
-        if (firebaseUser) {
-          setIsLoggedIn(true);
-          const fallbackProfile = {
-            uid: firebaseUser.uid,
-            email: firebaseUser.email || '',
-            displayName: firebaseUser.displayName || 'معلم مبدع',
-            photoURL: firebaseUser.photoURL || `https://i.pravatar.cc/150?u=${firebaseUser.uid}`,
-            role: 'teacher',
-            createdAt: new Date().toISOString()
-          };
-          setUser(fallbackProfile);
-
-          // Get or create user profile in Firestore
-          const userDocRef = doc(db, 'users', firebaseUser.uid);
-          let userDoc = null;
-          try {
-            userDoc = await getDoc(userDocRef);
-          } catch (error) {
-            try {
-              handleFirestoreError(error, OperationType.GET, `users/${firebaseUser.uid}`);
-            } catch {
-              // Error already logged with structured context; keep user signed in with fallback profile
-            }
-          }
-
-          if (userDoc && !userDoc.exists()) {
-            try {
-              if (firebaseUser.email) {
-                await setDoc(userDocRef, fallbackProfile);
-              }
-            } catch (error) {
-              try {
-                handleFirestoreError(error, OperationType.WRITE, `users/${firebaseUser.uid}`);
-              } catch {
-                // Error already logged; keep session usable
-              }
-            }
-          } else if (userDoc && userDoc.exists()) {
-            setUser(userDoc.data());
-          }
-        } else {
-          setIsLoggedIn(false);
-          setUser(null);
-          setSavedPlans([]);
-        }
-      } finally {
-        setIsAuthReady(true);
-      }
-    });
-
-    return () => unsubscribe();
+  const refreshPlans = useCallback(async () => {
+    const plans = await fetchLessonPlans();
+    setSavedPlans(plans);
   }, []);
 
-  // Listen for saved plans (client-side sort avoids requiring a composite Firestore index)
   useEffect(() => {
-    if (!isAuthReady || !isLoggedIn || !user?.uid) return;
-    const q = query(
-      collection(db, 'lessonPlans'),
-      where('authorId', '==', user.uid),
-      limit(50)
-    );
+    let active = true;
+    const init = async () => {
+      const uid = getTeacherId();
+      const defaultProfile = buildDefaultProfile(uid);
+      if (active) setUser(defaultProfile);
 
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const plans: any[] = snapshot.docs
-        .map(d => ({ id: d.id, ...d.data() }))
-        .sort((a: any, b: any) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-      setSavedPlans(plans);
-    }, (error) => {
       try {
-        handleFirestoreError(error, OperationType.LIST, 'lessonPlans');
-      } catch {
-        // Logged with full context
+        const [remoteProfile, plans] = await Promise.all([
+          fetchProfile(),
+          fetchLessonPlans()
+        ]);
+        if (!active) return;
+        if (remoteProfile) {
+          setUser(remoteProfile);
+        }
+        setSavedPlans(plans);
+      } finally {
+        if (active) setIsAuthReady(true);
       }
-    });
-
-    return () => unsubscribe();
-  }, [isAuthReady, isLoggedIn, user?.uid]);
+    };
+    init();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const login = async (): Promise<boolean> => {
     setAuthError(null);
-    setIsLoggingIn(true);
-    try {
-      await signInWithPopup(auth, googleProvider);
-      return true;
-    } catch (error) {
-      console.error("Login Error:", error);
-      setAuthError(mapAuthErrorToArabic(error));
-      return false;
-    } finally {
-      setIsLoggingIn(false);
-    }
+    return true;
   };
 
   const logout = async () => {
+    setAuthError(null);
+  };
+
+  const updateProfile = async (updates: Partial<TeacherProfile>) => {
+    const current = user || buildDefaultProfile(getTeacherId());
+    const merged = { ...current, ...updates };
+    setUser(merged);
     try {
-      await signOut(auth);
-      setAuthError(null);
+      const saved = await upsertProfile(merged);
+      if (saved) setUser(saved);
     } catch (error) {
-      console.error("Logout Error:", error);
+      console.error('Error updating profile:', error);
+      setAuthError('تعذّر حفظ الملف الشخصي على قاعدة البيانات.');
     }
   };
 
   const savePlan = async (plan: any): Promise<boolean> => {
-    if (!isLoggedIn || !user?.uid) {
-      setAuthError('يرجى تسجيل الدخول لحفظ خطط الدروس في أرشيفك.');
-      return false;
-    }
+    setAuthError(null);
+    const activeUser = user || buildDefaultProfile(getTeacherId());
     try {
-      await addDoc(collection(db, 'lessonPlans'), {
+      const saved = await createLessonPlan({
         ...plan,
-        authorId: user.uid,
-        createdAt: new Date().toISOString()
+        authorId: activeUser.uid
       });
+      setSavedPlans(prev => [saved, ...prev]);
       return true;
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, 'lessonPlans');
+      console.error('Error saving lesson plan:', error);
+      setAuthError('تعذّر حفظ خطة الدرس في قاعدة بيانات Cloudflare D1.');
       return false;
     }
   };
 
   return (
     <AuthContext.Provider value={{
-      isLoggedIn,
+      isLoggedIn: true,
       login,
       logout,
       user,
       savedPlans,
       savePlan,
+      refreshPlans,
+      updateProfile,
       isAuthReady,
       authError,
       clearAuthError,
